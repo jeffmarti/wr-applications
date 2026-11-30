@@ -14,11 +14,14 @@ wr-applications/                      <- RStudio project folder = GitHub repo
 │   ├── applications.rds              made by the pipeline             (deploy)
 │   └── boundaries.rds                made by the pipeline             (deploy)
 ├── pipeline/
-│   ├── run_pipeline.R                runs the three steps below in order
+│   ├── run_pipeline.R                runs the four steps below in order
 │   ├── fetch_wrts_export.R           1. query WRTS + download .xlsx  -> pipeline/raw/
 │   ├── geocode_records.R             2. PLSS -> lon/lat (cached)     -> pipeline/work/
-│   ├── prepare_app_data.R            3. build data/*.rds
-│   └── cache/section_bbox_cache.csv  PLSS section cache (copied from permit-events)
+│   ├── hybrid_locations.R            3. Ecology place of use vs TRS  -> pipeline/work/
+│   ├── prepare_app_data.R            4. build data/*.rds
+│   └── cache/
+│       ├── section_bbox_cache.csv    PLSS section cache (copied from permit-events)
+│       └── pou_points_cache.csv      last good Ecology place-of-use points (step 3)
 ├── .github/workflows/refresh-data.yml   weekly schedule (Mon 14:47 UTC)
 ├── .gitignore                        keeps raw/, work/, .Renviron out of GitHub
 └── wr-applications.Rproj
@@ -47,6 +50,21 @@ wr-applications/                      <- RStudio project folder = GitHub repo
    primary file `app.R`) with "republish on push" turned on. Add `CARTO_API_KEY` in the
    **Variables** section of the app's settings.
 7. **Test the workflow**: GitHub > Actions > "Refresh application data" > Run workflow.
+
+## Locations (step 3)
+
+Each application gets one point. The TRS in WRTS is the **point of diversion /
+withdrawal**, so that centroid is the starting point. Where Ecology has mapped the
+place of use (Water Resources Map Service, layer 197, joined by WR Doc ID), a point
+inside it is used instead **only if** the place of use is 640 acres or smaller and the
+TRS point is within 1 mile of it. Applications whose TRS can't be geocoded are placed
+inside their mapped place of use. Thresholds are in the SETTINGS of
+`pipeline/hybrid_locations.R`; `hybrid_app_locations.R` (project root) is the
+stand-alone version used to evaluate the approach, with QGIS outputs.
+
+If Ecology's map service is down, step 3 uses the last good place-of-use points from
+`pipeline/cache/pou_points_cache.csv` (or TRS points only if there is no cache). It
+never stops the pipeline. The app's sidebar says when that happened.
 
 ## Weekly routine
 

@@ -2,7 +2,8 @@
 # refresh-data.yml — weekly automatic refresh of the wr-applications app data
 # ------------------------------------------------------------------------------
 # Runs pipeline/run_pipeline.R on a GitHub-hosted runner, then commits the
-# refreshed app data (data/*.rds) and the PLSS section cache back to the repo.
+# refreshed app data (data/*.rds) and the caches in pipeline/cache/ (PLSS
+# sections + Ecology place-of-use points) back to the repo.
 # Posit Connect Cloud republishes the app from the new commit.
 #
 # Schedule: Mondays 14:47 UTC (7:47 am Pacific daylight / 6:47 am standard) —
@@ -53,6 +54,7 @@ jobs:
             any::stringr
             any::readxl
             any::httr2
+            any::jsonlite
             any::xml2
             any::curl
             any::sf
@@ -64,7 +66,9 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/applications.rds data/boundaries.rds pipeline/cache/section_bbox_cache.csv
+          # pipeline/cache/ = section_bbox_cache.csv + pou_points_cache.csv
+          # (adding the folder works even in a week the POU cache isn't rewritten)
+          git add data/applications.rds data/boundaries.rds pipeline/cache/
           if git diff --cached --quiet; then
             echo "No data changes to commit."
           else

@@ -1,12 +1,13 @@
 # ==============================================================================
 # prepare_app_data.R
 # ------------------------------------------------------------------------------
-# Turns the geocoded + failed CSVs into the compact files the app reads, and
-# downloads the WRIA and county boundary layers (once) so the published app
-# never has to fetch anything at startup.
+# Turns the located + not-located CSVs (from hybrid_locations.R) into the
+# compact files the app reads, and downloads the WRIA and county boundary
+# layers (once) so the published app never has to fetch anything at startup.
 #
-# Input : newest pipeline/work/applications_geocoded_*.csv
-#         newest pipeline/work/applications_geocode_failed_*.csv
+# Input : newest pipeline/work/applications_located_*.csv
+#         newest pipeline/work/applications_locate_failed_*.csv
+#         pipeline/work/pou_status_*.csv  (same date stamp; place-of-use status)
 # Output: data/applications.rds   list(records, unmapped, info)
 #         data/boundaries.rds     list(wria, county)
 #
@@ -162,6 +163,14 @@ clean_records <- function(raw) {
     qq           = col_or_na(raw, "QQ"),
     lon          = suppressWarnings(as.numeric(col_or_na(raw, "lon"))),
     lat          = suppressWarnings(as.numeric(col_or_na(raw, "lat"))),
+    # From hybrid_locations.R: lon/lat above are the CHOSEN point;
+    # trs_lon/trs_lat are the TRS (point of diversion) centroid
+    trs_lon       = suppressWarnings(as.numeric(col_or_na(raw, "trs_lon"))),
+    trs_lat       = suppressWarnings(as.numeric(col_or_na(raw, "trs_lat"))),
+    loc_source    = col_or_na(raw, "loc_source"),
+    loc_reason    = col_or_na(raw, "loc_reason"),
+    pou_acres     = suppressWarnings(as.numeric(col_or_na(raw, "pou_acres"))),
+    trs_to_pou_mi = suppressWarnings(as.numeric(col_or_na(raw, "trs_to_pou_mi"))),
     fail_reason  = col_or_na(raw, "fail_reason")
   ) |>
     mutate(
@@ -189,15 +198,15 @@ clean_records <- function(raw) {
 }
 
 # ==============================================================================
-# STEP 1 — Read the geocoded + failed CSVs
+# STEP 1 — Read the located + not-located CSVs (from hybrid_locations.R)
 # ==============================================================================
 
-geo_file  <- newest("^applications_geocoded_.*\\.csv$")
-fail_file <- newest("^applications_geocode_failed_.*\\.csv$")
-if (is.null(geo_file)) stop("No applications_geocoded_*.csv in ", WORK_DIR,
-                            ". Run geocode_records.R first.")
-message("Geocoded file: ", basename(geo_file))
-message("Failed file  : ", if (is.null(fail_file)) "(none)" else basename(fail_file))
+geo_file  <- newest("^applications_located_.*\\.csv$")
+fail_file <- newest("^applications_locate_failed_.*\\.csv$")
+if (is.null(geo_file)) stop("No applications_located_*.csv in ", WORK_DIR,
+                            ". Run hybrid_locations.R first.")
+message("Located file    : ", basename(geo_file))
+message("Not located file: ", if (is.null(fail_file)) "(none)" else basename(fail_file))
 
 read_chr <- function(f) read_csv(f, col_types = cols(.default = "c"),
                                  na = c("", "NA"), show_col_types = FALSE)
@@ -205,6 +214,19 @@ read_chr <- function(f) read_csv(f, col_types = cols(.default = "c"),
 geo  <- clean_records(read_chr(geo_file))
 fail <- if (is.null(fail_file)) clean_records(read_chr(geo_file)[0, ]) else
   clean_records(read_chr(fail_file))
+
+# Place-of-use status from hybrid_locations.R (same date stamp as the located
+# file). "live" = downloaded this run, "cache" = Ecology's map service was down
+# and last good places of use were used, "none" = TRS points only.
+status_file <- file.path(WORK_DIR, paste0("pou_status_",
+                                          str_extract(basename(geo_file), "20\\d{6}"), ".csv"))
+pou_info <- if (file.exists(status_file)) {
+  read_csv(status_file, col_types = "cDdd", show_col_types = FALSE)
+} else {
+  message("  WARNING - no ", basename(status_file), "; place-of-use status unknown")
+  tibble(pou_status = NA_character_, pou_date = as.Date(NA),
+         max_pou_acres = NA_real_, max_trs_dist_mi = NA_real_)
+}
 
 # ==============================================================================
 # STEP 2 — Split: mapped (has lon/lat AND a priority date) vs unmapped
@@ -247,7 +269,16 @@ info <- list(
   n_total     = nrow(records) + nrow(unmapped),
   n_mapped    = nrow(records),
   n_unmapped  = nrow(unmapped),
-  slider_col  = SLIDER_DATE_COL
+  slider_col  = SLIDER_DATE_COL,
+  # Location (hybrid) details, used by the app's sidebar and About/Not Mapped text
+  n_located       = nrow(geo),                       # has a location (incl. no date)
+  pct_located     = round(100 * nrow(geo) / max(nrow(geo) + nrow(fail), 1), 1),
+  n_pou           = sum(records$loc_source == "Ecology POU", na.rm = TRUE),
+  n_trs           = sum(records$loc_source == "PLSS TRS",    na.rm = TRUE),
+  pou_status      = pou_info$pou_status[1],
+  pou_date        = pou_info$pou_date[1],
+  max_pou_acres   = pou_info$max_pou_acres[1],
+  max_trs_dist_mi = pou_info$max_trs_dist_mi[1]
 )
 
 dir.create(OUT_DIR, showWarnings = FALSE)
@@ -300,6 +331,10 @@ cat("\n================ APP DATA SUMMARY ================\n")
 cat("Data current as of          :", format(DATA_DATE, "%m/%d/%Y"), "\n")
 cat("Records in export           :", info$n_total, "\n")
 cat("Mapped                      :", nrow(records), "\n")
+cat("  at Ecology place of use   :", info$n_pou, "\n")
+cat("  at PLSS TRS centroid      :", info$n_trs, "\n")
+cat("Place-of-use source         :", coalesce(toupper(info$pou_status), "UNKNOWN"),
+    if (!identical(info$pou_status, "live")) "  <-- CHECK" else "", "\n")
 cat("Not mapped                  :", nrow(unmapped), "\n")
 if (nrow(unmapped) > 0) print(table(unmapped$fail_reason, useNA = "ifany"))
 cat("Application type (mapped):\n"); print(table(records$app_type, useNA = "ifany"))

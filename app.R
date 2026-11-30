@@ -2,9 +2,13 @@
 # app.R - WA Water Right Applications: Active New & Change Applications (Shiny)
 # ==============================================================================
 # Maps every ACTIVE New Application and Change Application in Ecology's Water
-# Rights Tracking System (WRTS), geocoded to its PLSS section / quarter /
-# quarter-quarter. A cumulative time slider shows the applications dated on or
-# before the slider date, and the map can be exported to KMZ for Google Earth.
+# Rights Tracking System (WRTS). Each point is either the PLSS section / quarter /
+# quarter-quarter centroid of the TRS (the point of diversion/withdrawal), or -
+# where it is a more precise stand-in for that location - a point inside the
+# place of use Ecology has mapped (Water Resources Map Service, layer 197).
+# The choice is made in pipeline/hybrid_locations.R; each record's loc_reason
+# says which was used. A cumulative time slider shows the applications dated on
+# or before the slider date, and the map can be exported to KMZ for Google Earth.
 #
 # DATA is prepared BEFORE publication by pipeline/run_pipeline.R (weekly, on
 # GitHub Actions) - users never upload anything. The app reads only:
@@ -104,6 +108,25 @@ boundaries <- if (file.exists(BOUNDARY_FILE)) readRDS(BOUNDARY_FILE) else
   list(wria = NULL, county = NULL)
 WRIA_SF   <- boundaries$wria
 COUNTY_SF <- boundaries$county
+
+# Location (hybrid) columns and info - added 11/30/2026. The guards below let
+# the app still run with an applications.rds built before that change.
+for (cl in c("loc_source", "loc_reason")) {
+  if (!cl %in% names(RECORDS))  RECORDS[[cl]]  <- NA_character_
+  if (!cl %in% names(UNMAPPED)) UNMAPPED[[cl]] <- NA_character_
+}
+info_or <- function(x, default) {
+  if (is.null(x) || length(x) == 0 || all(is.na(x))) default else x
+}
+LOC_MAX_ACRES <- info_or(DATA_INFO$max_pou_acres, 640)
+LOC_MAX_MI    <- info_or(DATA_INFO$max_trs_dist_mi, 1)
+POU_STATUS    <- info_or(DATA_INFO$pou_status, "unknown")
+POU_DATE_TXT  <- if (is.null(DATA_INFO$pou_date) || is.na(DATA_INFO$pou_date)) "" else
+  format(DATA_INFO$pou_date, "%m/%d/%Y")
+N_POU <- sum(RECORDS$loc_source == "Ecology POU", na.rm = TRUE)
+N_TRS <- sum(RECORDS$loc_source == "PLSS TRS",    na.rm = TRUE)
+PCT_LOCATED <- info_or(DATA_INFO$pct_located,
+                       round(100 * DATA_INFO$n_mapped / max(DATA_INFO$n_total, 1), 1))
 
 wria_tbl       <- RECORDS |> distinct(wria_num, wria_label) |> filter(!is.na(wria_num)) |>
   arrange(wria_num)
@@ -231,6 +254,7 @@ popup_fields <- function(df) {
     "County"          = esc(df$county),
     "QQ Q / TRS"      = esc(trimws(gsub("\\s+", " ",
                                         paste(coalesce(df$qq, ""), coalesce(df$q, ""), coalesce(df$trs, ""))))),
+    "Location basis"  = esc(df$loc_reason),
     "Phase / Stage"   = paste0(esc(df$phase), " / ", esc(df$stage))
   )
 }
@@ -379,6 +403,7 @@ records_export <- function(df) {
       WRIA = wria_label, County = county,
       Phase = phase, Stage = stage,
       TRS = trs, Q = q, QQ = qq,
+      `Location basis`         = loc_reason,
       lon = round(lon, 6), lat = round(lat, 6)
     )
 }
@@ -551,14 +576,20 @@ ui <- function(request) {
     tabPanel(
       "Not Mapped",
       br(),
-      p("'Not Mapped' means the record could not be successfully geocoded as a centroid location and placed on the map. Common causes:",
-        "no TRS recorded in WRTS, a TRS that has no matching BLM PLSS section",
-        "(e.g. Donation Land Claims, Protracted Blocks, typos), or no ", SLIDER_LABEL, " to display it using the date slider.",
-        "Check the",
+      p("'Not Mapped' means the record could not be placed on the map. A record is",
+        "listed here when its TRS could not be geocoded ", em("and"), " Ecology has not",
+        "mapped its place of use, or when it has no ", SLIDER_LABEL,
+        " to display it using the date slider. Common TRS problems: no TRS recorded",
+        "in WRTS, or a TRS that has no matching BLM PLSS section (e.g. Donation Land",
+        "Claims, Protracted Blocks, typos)."),
+      p("The ",
         tags$a("Department of Ecology Water Rights Map webpage",
                href = "https://appswr.ecology.wa.gov/WaterRightsMap", target = "_blank"),
-        "to determine if the proposed application place of use",
-        "has been mapped. If not mapped there, the scanned application file should contain a map. Ecology has mapped about 76 percent of all applications as of October 2026. Using centroids, approximate locations can be provided for about 98 percent of all applications."),
+        " is still worth checking, since mapping is ongoing. Otherwise, the scanned",
+        "application file should contain a map. Ecology has mapped about 76 percent of",
+        "all applications as of October 2026. Combining Ecology's mapped places of use",
+        "with PLSS centroids, this app locates ",
+        strong(paste0(PCT_LOCATED, " percent")), " of active applications."),
       downloadButton("dl_unmapped", "Download not-mapped records (CSV)", class = "btn-sm"),
       br(), br(),
       DTOutput("unmapped_table")
@@ -608,11 +639,39 @@ ui <- function(request) {
           strong("Not Recorded"), " = no source name is recorded in WRTS."),
         
         h4("Locations"),
-        p("Points are placed at the PLSS section, quarter, or quarter-quarter centroid from",
-          "each record's TRS description, so locations are approximate. Records sharing a",
-          "location are arranged in a small circle so each can be selected; uncheck ",
-          em("Spread stacked points"), " to show true centroids. Records that could not be",
-          "mapped are listed on the ", strong("Not Mapped"), " tab."),
+        p("The map is meant to show where water is ",
+          strong("diverted or withdrawn", .noWS = "after"),
+          ". The TRS recorded in WRTS describes the point of diversion or withdrawal,",
+          "so each application starts at the PLSS section, quarter, or quarter-quarter",
+          "centroid of that TRS."),
+        p("Ecology has also mapped the ", strong("place of use"), " for most applications.",
+          "Where that place of use is ", strong(paste(LOC_MAX_ACRES, "acres or smaller")),
+          " (one section) and lies within ", strong(paste(LOC_MAX_MI,
+          if (LOC_MAX_MI == 1) "mile" else "miles")), " of the TRS location, the point is",
+          "placed inside the mapped place of use instead. There the place of use and the",
+          "point of diversion are close together, and the mapped parcel is a more precise",
+          "location than a section centroid."),
+        p("The TRS centroid is kept when:"),
+        tags$ul(
+          tags$li("the place of use is larger than ", LOC_MAX_ACRES, " acres. These are",
+                  "usually municipal service areas and irrigation districts, whose",
+                  "withdrawals can be many miles from where the water is used;"),
+          tags$li("the place of use is more than ", LOC_MAX_MI,
+                  if (LOC_MAX_MI == 1) " mile" else " miles", " from the TRS location,",
+                  "for example river pump diversions serving inland farms, or trust water",
+                  "rights, whose TRS is the original right's point of diversion; or"),
+          tags$li("Ecology has not mapped the place of use.")
+        ),
+        p("Applications whose TRS could not be geocoded but whose place of use Ecology",
+          "has mapped are placed inside that mapped place of use. Each popup's ",
+          strong("Location basis"), " row says which applies."),
+        p("Currently ", strong(format(N_POU, big.mark = ",")),
+          " mapped applications are placed at an Ecology-mapped place of use and ",
+          strong(format(N_TRS, big.mark = ",")), " at a PLSS centroid.",
+          "Either way, locations are approximate. Records sharing a location are",
+          "arranged in a small circle so each can be selected; uncheck ",
+          em("Spread stacked points"), " to show true locations. Records that could not",
+          "be mapped are listed on the ", strong("Not Mapped"), " tab."),
         
         h4("KMZ downloads"),
         p("KMZ files open in Google Earth Pro (desktop). Placemarks are grouped in folders by",
@@ -633,7 +692,12 @@ ui <- function(request) {
                  href = "https://appswr.ecology.wa.gov/waterrighttrackingsystem/WaterRights/WaterRightSearch.aspx",
                  target = "_blank"),
           " (Phase = New Application or Change Application; Status = Active) and geocoded",
-          "against the BLM CadNSDI PLSS layer. ",
+          "against the BLM CadNSDI PLSS layer. Mapped places of use come from Ecology's ",
+          tags$a("Water Resources Map Service",
+                 href = paste0("https://gis.ecology.wa.gov/serverext/rest/services/WR/",
+                               "Ecology_Water_Resources_Map_Service/MapServer/197"),
+                 target = "_blank", .noWS = "after"),
+          " (layer 197), joined to WRTS by WR Doc ID. ",
           strong(paste0("Data is current as of ", DATA_DATE_TXT, ".")),
           " Data is refreshed weekly."),
         
@@ -667,9 +731,22 @@ server <- function(input, output, session) {
     div(class = "data-note",
         strong(paste("Data current as of", DATA_DATE_TXT)), br(),
         format(i$n_mapped, big.mark = ","), " applications mapped", br(),
+        if (N_POU + N_TRS > 0)
+          tagList(HTML("&nbsp;&nbsp;"), format(N_POU, big.mark = ","),
+                  " at Ecology-mapped place of use", br(),
+                  HTML("&nbsp;&nbsp;"), format(N_TRS, big.mark = ","),
+                  " at PLSS centroid (point of diversion)", br()),
         if (i$n_unmapped > 0)
           tagList(format(i$n_unmapped, big.mark = ","), " not mapped (see Not Mapped tab)", br()),
-        "Source: WA Ecology WRTS")
+        if (POU_STATUS == "cache")
+          tagList(span(style = "color:#a15c00;",
+                       "Ecology's map service was unavailable at the last refresh;",
+                       "place-of-use locations are from ", POU_DATE_TXT, "."), br()),
+        if (POU_STATUS == "none")
+          tagList(span(style = "color:#a15c00;",
+                       "Ecology's map service was unavailable at the last refresh;",
+                       "all points use PLSS centroids this week."), br()),
+        "Source: WA Ecology WRTS and Water Resources Map Service")
   })
   
   # --------------------------------------------------------------------------
