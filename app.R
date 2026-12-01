@@ -127,6 +127,9 @@ N_POU <- sum(RECORDS$loc_source == "Ecology POU", na.rm = TRUE)
 N_TRS <- sum(RECORDS$loc_source == "PLSS TRS",    na.rm = TRUE)
 PCT_LOCATED <- info_or(DATA_INFO$pct_located,
                        round(100 * DATA_INFO$n_mapped / max(DATA_INFO$n_total, 1), 1))
+# Share of active applications with a place of use in Ecology's layer 197
+# (computed each refresh; NA with data built before 12/01/2026)
+PCT_POU_MAPPED <- info_or(DATA_INFO$pct_pou_mapped, NA)
 
 wria_tbl       <- RECORDS |> distinct(wria_num, wria_label) |> filter(!is.na(wria_num)) |>
   arrange(wria_num)
@@ -586,9 +589,13 @@ ui <- function(request) {
         tags$a("Department of Ecology Water Rights Map webpage",
                href = "https://appswr.ecology.wa.gov/WaterRightsMap", target = "_blank"),
         " is still worth checking, since mapping is ongoing. Otherwise, the scanned",
-        "application file should contain a map. Ecology has mapped about 76 percent of",
-        "all applications as of October 2026. Combining Ecology's mapped places of use",
-        "with PLSS centroids, this app locates ",
+        "application file should contain a map.",
+        if (!is.na(PCT_POU_MAPPED))
+          tagList("Ecology has mapped the place of use for ",
+                  strong(paste0(round(PCT_POU_MAPPED), " percent")),
+                  " of active applications as of ",
+                  paste0(format(DATA_INFO$data_date, "%m/%d/%Y"), ".")),
+        "Combining Ecology's mapped places of use with PLSS centroids, this app locates ",
         strong(paste0(PCT_LOCATED, " percent")), " of active applications."),
       downloadButton("dl_unmapped", "Download not-mapped records (CSV)", class = "btn-sm"),
       br(), br(),

@@ -273,6 +273,12 @@ info <- list(
   # Location (hybrid) details, used by the app's sidebar and About/Not Mapped text
   n_located       = nrow(geo),                       # has a location (incl. no date)
   pct_located     = round(100 * nrow(geo) / max(nrow(geo) + nrow(fail), 1), 1),
+  # Share of ALL active applications whose place of use is in Ecology's layer
+  # 197 (whether or not the rule used the POU point). pou_acres is filled for
+  # every application with a mapped POU; records not located have none.
+  n_pou_mapped    = sum(!is.na(geo$pou_acres)) + sum(!is.na(fail$pou_acres)),
+  pct_pou_mapped  = round(100 * (sum(!is.na(geo$pou_acres)) + sum(!is.na(fail$pou_acres))) /
+                            max(nrow(geo) + nrow(fail), 1), 1),
   n_pou           = sum(records$loc_source == "Ecology POU", na.rm = TRUE),
   n_trs           = sum(records$loc_source == "PLSS TRS",    na.rm = TRUE),
   pou_status      = pou_info$pou_status[1],
@@ -333,6 +339,8 @@ cat("Records in export           :", info$n_total, "\n")
 cat("Mapped                      :", nrow(records), "\n")
 cat("  at Ecology place of use   :", info$n_pou, "\n")
 cat("  at PLSS TRS centroid      :", info$n_trs, "\n")
+cat("POU mapped by Ecology       :", info$n_pou_mapped,
+    sprintf("(%.1f%% of active applications)", info$pct_pou_mapped), "\n")
 cat("Place-of-use source         :", coalesce(toupper(info$pou_status), "UNKNOWN"),
     if (!identical(info$pou_status, "live")) "  <-- CHECK" else "", "\n")
 cat("Not mapped                  :", nrow(unmapped), "\n")

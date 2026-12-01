@@ -1,10 +1,8 @@
 # Hybrid Application Locations — Decision Record
 
-**App:** Active Water Right Applications (jeffmarti/wr-applications), published on Posit Connect Cloud
-**Decided:** November 30, 2026, by Jeff, with Claude
-**Implemented in:** `pipeline/hybrid_locations.R` (weekly pipeline step 3 of 4)
+**App:** Active Water Right Applications (jeffmarti/wr-applications), published on Posit Connect Cloud **Decided:** November 30, 2026, by Jeff, with Claude **Implemented in:** `pipeline/hybrid_locations.R` (weekly pipeline step 3 of 4)
 
----
+------------------------------------------------------------------------
 
 ## 1. The question
 
@@ -13,8 +11,8 @@ The app originally placed every active New and Change application at the PLSS ce
 ## 2. The two location sources
 
 | Source | What it represents | Strength | Weakness |
-|---|---|---|---|
-| **PLSS TRS centroid** (WRTS TRS, geocoded against BLM CadNSDI) | The **point of diversion / withdrawal** | Covers ~98% of applications | Precise only to the section, quarter, or quarter-quarter; every application in a section stacks on one spot |
+|----|----|----|----|
+| **PLSS TRS centroid** (WRTS TRS, geocoded against BLM CadNSDI) | The **point of diversion / withdrawal** | Covers \~98% of applications | Precise only to the section, quarter, or quarter-quarter; every application in a section stacks on one spot |
 | **Ecology POU polygon** (MapServer layer 197, joined by `WR_DOC_ID`) | The **place of use** | Parcel-level precision; covers some records the TRS can't | Not mapped for every application (fewer Change apps); a POU can be large or far from the diversion |
 
 **Key fact (confirmed by Jeff):** the TRS in WRTS is the point of diversion/withdrawal, not the place of use. So the two sources can describe different places, and the map has to pick one meaning.
@@ -30,10 +28,10 @@ A POU point is used only when it is a **more precise stand-in for the point of d
 For each application:
 
 | Condition | Location used | `loc_reason` shown in popup |
-|---|---|---|
+|----|----|----|
 | POU ≤ **640 acres** AND TRS point within **1 mile** of the POU polygon | Point inside the POU | Ecology-mapped place of use |
-| POU > 640 acres | TRS centroid | PLSS centroid, point of diversion/withdrawal (place of use over 640 acres) |
-| TRS point > 1 mile from the POU | TRS centroid | PLSS centroid, point of diversion/withdrawal (more than 1 mile from place of use) |
+| POU \> 640 acres | TRS centroid | PLSS centroid, point of diversion/withdrawal (place of use over 640 acres) |
+| TRS point \> 1 mile from the POU | TRS centroid | PLSS centroid, point of diversion/withdrawal (more than 1 mile from place of use) |
 | POU mapped, but TRS could not be geocoded | Point inside the POU | Ecology-mapped place of use (TRS could not be geocoded) |
 | No POU mapped | TRS centroid | PLSS centroid, point of diversion/withdrawal (place of use not mapped by Ecology) |
 | Ecology's map service down and no cached POU | TRS centroid | PLSS centroid, point of diversion/withdrawal (Ecology map service unavailable at last refresh) |
@@ -44,9 +42,7 @@ The size rule is checked before the distance rule. The POU point is placed with 
 
 **640 acres (one section).** A POU no larger than a section gives a point at least as precise as a section centroid. Above that size, a point inside the POU loses its advantage. Large POUs are mostly municipal service areas (purpose MU) and irrigation districts (IR), whose withdrawals can be many miles from where the water is used. Example: Blaine City G1-28485 has a POU of about 6,000 acres, so it is placed at its section centroid.
 
-**1 mile.** A section centroid can be up to about 0.7 miles from any point in its section, so 1 mile allows for that plus a little slack. Beyond it, the diversion and the place of use are genuinely apart. Examples:
-- **Columbia River pump diversions serving inland farms.** For instance, many applications share T05N R26E S18 with POUs 10–14 miles inland.
-- **Trust water rights (IFlow).** The TRS is the original right's point of diversion, which can be tens of miles from the mapped POU. Example: Ste Michelle Paterson, about 101 miles.
+**1 mile.** A section centroid can be up to about 0.7 miles from any point in its section, so 1 mile allows for that plus a little slack. Beyond it, the diversion and the place of use are genuinely apart. Examples: - **Columbia River pump diversions serving inland farms.** For instance, many applications share T05N R26E S18 with POUs 10–14 miles inland. - **Trust water rights (IFlow).** The TRS is the original right's point of diversion, which can be tens of miles from the mapped POU. Example: Ste Michelle Paterson, about 101 miles.
 
 The distance rule handles trust water automatically, so no separate rule by purpose code is needed.
 
@@ -63,14 +59,14 @@ From the stand-alone evaluation script `hybrid_app_locations.R` on 3,416 applica
 
 The local run and the GitHub Actions run produced identical counts, with POU source **LIVE**:
 
-| | Count | % |
-|---|---|---|
-| Ecology POU, within limits | 2,856 | 70.9 |
-| Ecology POU, TRS not geocodable (rescued) | 72 | 1.8 |
-| TRS, POU over 640 acres | 439 | 10.9 |
-| TRS, POU more than 1 mile away | 121 | 3.0 |
-| TRS, no POU mapped | 542 | 13.4 |
-| **Located** | **4,030 of 4,045** | **99.6** |
+|                                           | Count              | \%       |
+|-------------------------------------------|--------------------|----------|
+| Ecology POU, within limits                | 2,856              | 70.9     |
+| Ecology POU, TRS not geocodable (rescued) | 72                 | 1.8      |
+| TRS, POU over 640 acres                   | 439                | 10.9     |
+| TRS, POU more than 1 mile away            | 121                | 3.0      |
+| TRS, no POU mapped                        | 542                | 13.4     |
+| **Located**                               | **4,030 of 4,045** | **99.6** |
 
 Not located: 15 (13 with no BLM section match, 2 whose TRS couldn't be read), down from 86 with TRS alone. Coverage rose from about 98% with TRS alone to 99.6%.
 
@@ -78,16 +74,16 @@ Not located: 15 (13 with no BLM section match, 2 whose TRS couldn't be read), do
 
 `hybrid_locations.R` never stops the pipeline.
 
-1. Each successful run saves the POU points to `pipeline/cache/pou_points_cache.csv`, which GitHub Actions commits every week.
-2. If layer 197 can't be reached, or returns fewer than **half** as many POUs as the cache, the cached POU points are used.
-3. With no cache either, every application uses its TRS point.
+1.  Each successful run saves the POU points to `pipeline/cache/pou_points_cache.csv`, which GitHub Actions commits every week.
+2.  If layer 197 can't be reached, or returns fewer than **half** as many POUs as the cache, the cached POU points are used.
+3.  With no cache either, every application uses its TRS point.
 
 The status (`live`, `cache` or `none`) is passed to the app. When it isn't `live`, the sidebar shows an amber note. The cache changes in git every week because each entry carries its download date. That is expected.
 
 ## 9. Files
 
 | File | Role |
-|---|---|
+|----|----|
 | `pipeline/hybrid_locations.R` | Production step: downloads layer 197, applies the rule, manages the cache. Thresholds are in SETTINGS. |
 | `pipeline/prepare_app_data.R` | Reads the step's output; passes `loc_source`, `loc_reason`, counts and POU status to the app. |
 | `app.R` | Location basis row in popups, KMZ files and CSV download; sidebar counts; About → Locations and Not Mapped text. |
