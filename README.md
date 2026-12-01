@@ -68,5 +68,21 @@ never stops the pipeline. The app's sidebar says when that happened.
 
 ## Weekly routine
 
-Nothing, unless the Monday run fails (GitHub emails you). Before editing locally,
-always `git pull` first, because the workflow commits every week.
+Nothing, unless the Monday run fails (GitHub emails you).
+
+> ### ⚠️ BEFORE YOU TOUCH ANYTHING LOCALLY: FETCH AND PULL FIRST
+>
+> GitHub Actions commits a new `data/applications.rds` (and
+> `pipeline/cache/pou_points_cache.csv`) **every Monday**. If you edit or run the
+> pipeline on an out-of-date copy, Git will report a merge conflict on
+> `applications.rds`, because binary files can't be merged.
+>
+> 1. In GitHub Desktop: click **Fetch origin**, then **Pull origin**
+>    (or `git pull` in a terminal).
+> 2. *Then* edit code or run `source("pipeline/run_pipeline.R")`.
+> 3. Commit and push.
+>
+> **If a conflict appears anyway** on `data/applications.rds`: choose the copy
+> built with the newest code. That is usually **"main"** (your local rebuild) when
+> you have just changed `prepare_app_data.R` or `app.R`, and **"origin/main"**
+> otherwise. Both hold the same week's data.
