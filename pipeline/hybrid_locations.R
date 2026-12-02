@@ -7,7 +7,10 @@
 #   "PLSS TRS"     - the TRS centroid from geocode_records.R. The TRS in WRTS
 #                    is the POINT OF DIVERSION / WITHDRAWAL.
 #   "Ecology POU"  - a point inside the place-of-use polygon Ecology has mapped
-#                    (Water Resources Map Service, MapServer layer 197).
+#                    (Water Resources Map Service, parent layer
+#                    "All_POUs_Active_Joined_ProductionVersion", layer 197 on
+#                    12/2/2026). The layer is found by name at either of the two
+#                    service addresses Ecology alternates between.
 #
 # DECISION RULE (thresholds in SETTINGS)
 #   The map represents the point of diversion/withdrawal. A POU point is used
@@ -21,7 +24,7 @@
 # IF ECOLOGY'S MAP SERVICE IS DOWN ("on lunch break")
 #   This step never stops the pipeline. Every successful run saves the POU
 #   points to pipeline/cache/pou_points_cache.csv (committed by GitHub Actions).
-#   If layer 197 can't be reached, or returns far fewer places of use than
+#   If the layer can't be reached, or returns far fewer places of use than
 #   last time, last good POU points are used from that cache instead.
 #   If there is no cache either, every application uses its TRS point.
 #   The status ("live", "cache" or "none") is passed to the app, which says
@@ -60,18 +63,27 @@ POU_CACHE_FILE <- "pipeline/cache/pou_points_cache.csv"
 MAX_POU_ACRES   <- 640   # one section; larger POUs fall back to the TRS point
 MAX_TRS_DIST_MI <- 1     # TRS point must be within this distance of the POU
 
-# Layer 197 request settings
+# Place-of-use request settings
 CHUNK_SIZE <- 200        # WR_DOC_IDs per request (~1 MB of GeoJSON each)
 PAUSE_S    <- 0.5        # polite pause between requests
 
-# If layer 197 answers but returns fewer than this fraction of the places of
+# If the layer answers but returns fewer than this fraction of the places of
 # use in the cache, treat the answer as incomplete and use the cache instead.
 MIN_LIVE_FRACTION <- 0.5
 
-POU_URL <- paste0(
-  "https://gis.ecology.wa.gov/serverext/rest/services/WR/",
-  "Ecology_Water_Resources_Map_Service/MapServer/197/query"
+# Ecology's Water Resources Map Service moves between TWO addresses as the web
+# map is improved; only one is live at a time (Taylor Braden, Ecology, 12/2/2026).
+# The step tries them in this order and uses the first that answers.
+POU_SERVICES <- c(
+  "https://gis.ecology.wa.gov/serverext/rest/services/WR/Ecology_Water_Resources_Map_Service/MapServer",
+  "https://gis.ecology.wa.gov/serverext/rest/services/WR/Water_Resources_Map_Service/MapServer"
 )
+
+# The parent place-of-use layer is found by NAME, so a change in its layer
+# number doesn't matter. POU_LAYER_ID is only the fallback if the name isn't
+# found (it was 197 at the original address on 12/2/2026).
+POU_LAYER_NAME <- "All_POUs_Active_Joined_ProductionVersion"
+POU_LAYER_ID   <- 197
 
 # Ecology's server returns 403 for R's default user-agent
 BROWSER_UA <- paste(
@@ -109,10 +121,58 @@ newest <- function(pattern) {
 read_chr <- function(f) read_csv(f, col_types = cols(.default = "c"),
                                  na = c("", "NA"), show_col_types = FALSE)
 
-# One request to layer 197. Returns an sf object, or NULL if none are mapped.
-# Any server problem is an error (caught by fetch_pou_live's caller).
-get_pou_chunk <- function(ids) {
-  resp <- request(POU_URL) |>
+# GET an ArcGIS REST page as parsed JSON; any problem is an error. ArcGIS often
+# reports errors (e.g. 499 "Token Required" at the inactive address) inside an
+# HTTP 200 response, so the JSON is checked too.
+get_json <- function(url) {
+  resp <- request(url) |>
+    req_url_query(f = "json") |>
+    req_user_agent(BROWSER_UA) |>
+    req_timeout(60) |>
+    req_retry(max_tries = 2, backoff = ~ 5) |>
+    req_error(is_error = function(resp) FALSE) |>
+    req_perform()
+  if (resp_status(resp) != 200) stop("HTTP ", resp_status(resp))
+  parsed <- fromJSON(resp_body_string(resp), simplifyVector = FALSE)
+  if (!is.null(parsed$error)) {
+    stop("ArcGIS error ", parsed$error$code, ": ", parsed$error$message)
+  }
+  parsed
+}
+
+# Find the place-of-use layer: try each service address, look the layer up by
+# name, and confirm it has a WR_DOC_ID field. Returns the layer's URL.
+find_pou_layer <- function() {
+  for (svc in POU_SERVICES) {
+    lyr_url <- tryCatch({
+      layers <- get_json(svc)$layers
+      ids    <- vapply(layers, function(l) as.integer(l$id), integer(1))
+      nms    <- vapply(layers, function(l) as.character(l$name), character(1))
+      id <- if (POU_LAYER_NAME %in% nms) ids[match(POU_LAYER_NAME, nms)] else {
+        message("  '", POU_LAYER_NAME, "' not found by name at ", svc,
+                "; trying layer ", POU_LAYER_ID)
+        POU_LAYER_ID
+      }
+      url    <- paste0(svc, "/", id)
+      fields <- vapply(get_json(url)$fields, function(f) f$name, character(1))
+      if (!"WR_DOC_ID" %in% fields) stop("layer ", id, " has no WR_DOC_ID field")
+      url
+    }, error = function(e) {
+      message("  ", svc, " - not usable (", conditionMessage(e), ")")
+      NULL
+    })
+    if (!is.null(lyr_url)) {
+      message("  Using place-of-use layer: ", lyr_url)
+      return(lyr_url)
+    }
+  }
+  stop("the place-of-use layer was not found at either map service address")
+}
+
+# One query to the place-of-use layer. Returns an sf object, or NULL if none
+# are mapped. Any server problem is an error (caught by the caller).
+get_pou_chunk <- function(ids, layer_url) {
+  resp <- request(paste0(layer_url, "/query")) |>
     req_url_query(
       where             = paste0("WR_DOC_ID IN (", paste(ids, collapse = ","), ")"),
       outFields         = "WR_DOC_ID",
@@ -128,7 +188,7 @@ get_pou_chunk <- function(ids) {
     req_perform()
 
   if (resp_status(resp) != 200) {
-    stop("HTTP ", resp_status(resp), " from layer 197")
+    stop("HTTP ", resp_status(resp), " from the place-of-use layer")
   }
   txt    <- resp_body_string(resp)
   parsed <- fromJSON(txt, simplifyVector = FALSE)
@@ -140,16 +200,16 @@ get_pou_chunk <- function(ids) {
   st_read(txt, quiet = TRUE) |> select(WR_DOC_ID)
 }
 
-fetch_pou_live <- function(ids) {
+fetch_pou_live <- function(ids, layer_url) {
   chunks <- split(ids, ceiling(seq_along(ids) / CHUNK_SIZE))
   out <- vector("list", length(chunks))
   for (i in seq_along(chunks)) {
-    out[[i]] <- get_pou_chunk(chunks[[i]])
-    message("  layer 197 request ", i, " of ", length(chunks))
+    out[[i]] <- get_pou_chunk(chunks[[i]], layer_url)
+    message("  place-of-use request ", i, " of ", length(chunks))
     Sys.sleep(PAUSE_S)
   }
   got <- Filter(Negate(is.null), out)
-  if (length(got) == 0) stop("layer 197 returned no places of use at all")
+  if (length(got) == 0) stop("the place-of-use layer returned no places of use at all")
   do.call(rbind, got)
 }
 
@@ -231,25 +291,27 @@ trs_pts <- recs |>
 message(length(all_ids), " applications | ", nrow(trs_pts), " with a TRS point")
 
 # ==============================================================================
-# STEP 2 — Places of use: live from layer 197, else cache, else none
+# STEP 2 — Places of use: live from Ecology, else cache, else none
 # ==============================================================================
 
 cache <- if (file.exists(POU_CACHE_FILE)) {
   read_csv(POU_CACHE_FILE, col_types = "idddidD", show_col_types = FALSE)
 } else NULL
 
-message("Requesting places of use from Ecology layer 197 ...")
+message("Requesting places of use from Ecology's Water Resources Map Service ...")
+pou_layer_url <- NA_character_
 pou_live <- tryCatch({
-  build_pou_table(fetch_pou_live(all_ids), trs_pts)
+  pou_layer_url <- find_pou_layer()
+  build_pou_table(fetch_pou_live(all_ids, pou_layer_url), trs_pts)
 }, error = function(e) {
-  message("  WARNING - Ecology layer 197 not available: ", conditionMessage(e))
+  message("  WARNING - Ecology place-of-use layer not available: ", conditionMessage(e))
   NULL
 })
 
 # An answer with far fewer places of use than last time is suspect
 if (!is.null(pou_live) && !is.null(cache) &&
     nrow(pou_live) < MIN_LIVE_FRACTION * nrow(cache)) {
-  message("  WARNING - layer 197 returned only ", nrow(pou_live),
+  message("  WARNING - the place-of-use layer returned only ", nrow(pou_live),
           " places of use (cache has ", nrow(cache), "). Treating as incomplete.")
   pou_live <- NULL
 }
@@ -329,7 +391,8 @@ write_csv(failed,  out_fail, na = "")
 write_csv(tibble(pou_status      = pou_status,
                  pou_date        = pou_date,
                  max_pou_acres   = MAX_POU_ACRES,
-                 max_trs_dist_mi = MAX_TRS_DIST_MI), out_status, na = "")
+                 max_trs_dist_mi = MAX_TRS_DIST_MI,
+                 pou_layer_url   = pou_layer_url), out_status, na = "")
 
 # ==============================================================================
 # STEP 5 — Summary
@@ -338,7 +401,8 @@ write_csv(tibble(pou_status      = pou_status,
 cat("\n================ LOCATION SUMMARY ================\n")
 cat("Place-of-use source         :", toupper(pou_status),
     if (pou_status == "cache") paste0("(from ", format(pou_date, "%m/%d/%Y"), ")  <-- CHECK")
-    else if (pou_status == "none") "  <-- CHECK: layer 197 down and no cache" else "", "\n")
+    else if (pou_status == "none") "  <-- CHECK: map service down and no cache" else "", "\n")
+cat("Place-of-use layer          :", coalesce(pou_layer_url, "(not reached)"), "\n")
 cat("Applications                :", nrow(out), "\n")
 cat("Located                     :", nrow(located),
     sprintf("(%.1f%%)", 100 * nrow(located) / max(nrow(out), 1)), "\n")

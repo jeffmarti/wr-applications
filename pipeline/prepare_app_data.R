@@ -221,11 +221,15 @@ fail <- if (is.null(fail_file)) clean_records(read_chr(geo_file)[0, ]) else
 status_file <- file.path(WORK_DIR, paste0("pou_status_",
                                           str_extract(basename(geo_file), "20\\d{6}"), ".csv"))
 pou_info <- if (file.exists(status_file)) {
-  read_csv(status_file, col_types = "cDdd", show_col_types = FALSE)
+  read_csv(status_file, show_col_types = FALSE,
+           col_types = cols(pou_status = "c", pou_date = "D",
+                            max_pou_acres = "d", max_trs_dist_mi = "d",
+                            .default = "c"))
 } else {
   message("  WARNING - no ", basename(status_file), "; place-of-use status unknown")
   tibble(pou_status = NA_character_, pou_date = as.Date(NA),
-         max_pou_acres = NA_real_, max_trs_dist_mi = NA_real_)
+         max_pou_acres = NA_real_, max_trs_dist_mi = NA_real_,
+         pou_layer_url = NA_character_)
 }
 
 # ==============================================================================
@@ -284,7 +288,10 @@ info <- list(
   pou_status      = pou_info$pou_status[1],
   pou_date        = pou_info$pou_date[1],
   max_pou_acres   = pou_info$max_pou_acres[1],
-  max_trs_dist_mi = pou_info$max_trs_dist_mi[1]
+  max_trs_dist_mi = pou_info$max_trs_dist_mi[1],
+  # Address of Ecology's place-of-use layer used this run (Ecology moves the
+  # map service between two addresses; NA if not reached)
+  pou_layer_url   = if ("pou_layer_url" %in% names(pou_info)) pou_info$pou_layer_url[1] else NA_character_
 )
 
 dir.create(OUT_DIR, showWarnings = FALSE)

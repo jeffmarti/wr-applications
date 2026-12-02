@@ -62,6 +62,15 @@ inside their mapped place of use. Thresholds are in the SETTINGS of
 `pipeline/hybrid_locations.R`; `hybrid_app_locations.R` (project root) is the
 stand-alone version used to evaluate the approach, with QGIS outputs.
 
+Ecology moves its Water Resources Map Service between two addresses as the web map
+is improved, and only one is live at a time (`.../WR/Ecology_Water_Resources_Map_Service/MapServer`
+or `.../WR/Water_Resources_Map_Service/MapServer`). Step 3 tries both and finds the
+parent place-of-use layer **by name** (`All_POUs_Active_Joined_ProductionVersion`,
+layer 197 as of 12/2/2026), so neither an address change nor a new layer number
+needs a code change. The address used is printed in the LOCATION SUMMARY and linked
+from the app's About tab. If Ecology ever renames the layer, or adds a third address,
+update `POU_LAYER_NAME` / `POU_SERVICES` in SETTINGS.
+
 If Ecology's map service is down, step 3 uses the last good place-of-use points from
 `pipeline/cache/pou_points_cache.csv` (or TRS points only if there is no cache). It
 never stops the pipeline. The app's sidebar says when that happened.
@@ -82,7 +91,9 @@ Nothing, unless the Monday run fails (GitHub emails you).
 > 2. *Then* edit code or run `source("pipeline/run_pipeline.R")`.
 > 3. Commit and push.
 >
-> **If a conflict appears anyway** on `data/applications.rds`: choose the copy
-> built with the newest code. That is usually **"main"** (your local rebuild) when
-> you have just changed `prepare_app_data.R` or `app.R`, and **"origin/main"**
-> otherwise. Both hold the same week's data.
+> **If a conflict appears anyway** on `data/applications.rds`: the safe choice is
+> **"origin/main"** (GitHub's copy, from the latest Monday run). Finish the merge,
+> then rerun `source("pipeline/run_pipeline.R")` so the data is rebuilt with your
+> local code, and commit and push again. (Choosing **"main"** is fine only when you
+> know both copies come from the same Monday's data, e.g. you rebuilt locally after
+> changing `prepare_app_data.R` and no Monday run has happened since.)

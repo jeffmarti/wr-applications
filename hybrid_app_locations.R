@@ -78,17 +78,49 @@ max_trs_dist_mi <- 1     # TRS point must be within this distance of the POU
 # discrepancy file for review
 flag_miles <- 2
 
-# Layer 197 query endpoint
-query_url <- paste0(
-  "https://gis.ecology.wa.gov/serverext/rest/services/WR/",
-  "Ecology_Water_Resources_Map_Service/MapServer/197/query"
+# Ecology's Water Resources Map Service moves between TWO addresses; only one
+# is live at a time. The place-of-use layer is found by name at whichever
+# answers (it was layer 197 at the first address on 12/2/2026). The same
+# logic is used by pipeline/hybrid_locations.R.
+pou_services <- c(
+  "https://gis.ecology.wa.gov/serverext/rest/services/WR/Ecology_Water_Resources_Map_Service/MapServer",
+  "https://gis.ecology.wa.gov/serverext/rest/services/WR/Water_Resources_Map_Service/MapServer"
 )
+pou_layer_name <- "All_POUs_Active_Joined_ProductionVersion"
+pou_layer_id   <- 197   # fallback if the name isn't found
 
 # Ecology's server returns 403 for R's default user-agent
 browser_ua <- paste(
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
   "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
+
+# Find the place-of-use layer at whichever service address answers
+get_json <- function(url) {
+  resp <- request(url) |> req_url_query(f = "json") |>
+    req_user_agent(browser_ua) |> req_timeout(60) |>
+    req_error(is_error = function(resp) FALSE) |> req_perform()
+  if (resp_status(resp) != 200) stop("HTTP ", resp_status(resp))
+  parsed <- fromJSON(resp_body_string(resp), simplifyVector = FALSE)
+  if (!is.null(parsed$error)) stop("ArcGIS error ", parsed$error$code, ": ", parsed$error$message)
+  parsed
+}
+find_pou_layer <- function() {
+  for (svc in pou_services) {
+    url <- tryCatch({
+      layers <- get_json(svc)$layers
+      nms <- vapply(layers, function(l) as.character(l$name), character(1))
+      ids <- vapply(layers, function(l) as.integer(l$id), integer(1))
+      id  <- if (pou_layer_name %in% nms) ids[match(pou_layer_name, nms)] else pou_layer_id
+      paste0(svc, "/", id)
+    }, error = function(e) { cat("  ", svc, "- not usable:", conditionMessage(e), "\n"); NULL })
+    if (!is.null(url)) return(url)
+  }
+  stop("Place-of-use layer not found at either map service address.")
+}
+pou_layer_url <- find_pou_layer()
+query_url     <- paste0(pou_layer_url, "/query")
+cat("Place-of-use layer        :", pou_layer_url, "\n")
 
 # Equal-area projection in meters (CONUS Albers) for areas and distances
 work_crs <- 5070

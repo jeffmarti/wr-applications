@@ -5,7 +5,7 @@
 # Rights Tracking System (WRTS). Each point is either the PLSS section / quarter /
 # quarter-quarter centroid of the TRS (the point of diversion/withdrawal), or -
 # where it is a more precise stand-in for that location - a point inside the
-# place of use Ecology has mapped (Water Resources Map Service, layer 197).
+# place of use Ecology has mapped (Water Resources Map Service, parent POU layer).
 # The choice is made in pipeline/hybrid_locations.R; each record's loc_reason
 # says which was used. A cumulative time slider shows the applications dated on
 # or before the slider date, and the map can be exported to KMZ for Google Earth.
@@ -127,9 +127,15 @@ N_POU <- sum(RECORDS$loc_source == "Ecology POU", na.rm = TRUE)
 N_TRS <- sum(RECORDS$loc_source == "PLSS TRS",    na.rm = TRUE)
 PCT_LOCATED <- info_or(DATA_INFO$pct_located,
                        round(100 * DATA_INFO$n_mapped / max(DATA_INFO$n_total, 1), 1))
-# Share of active applications with a place of use in Ecology's layer 197
+# Share of active applications with a place of use in Ecology's parent POU layer
 # (computed each refresh; NA with data built before 12/01/2026)
 PCT_POU_MAPPED <- info_or(DATA_INFO$pct_pou_mapped, NA)
+# Ecology's place-of-use layer as used at the last refresh. Ecology moves the
+# map service between two addresses, so the link follows the pipeline.
+POU_LAYER_URL <- info_or(DATA_INFO$pou_layer_url,
+                         paste0("https://gis.ecology.wa.gov/serverext/rest/services/WR/",
+                                "Ecology_Water_Resources_Map_Service/MapServer/197"))
+POU_LAYER_ID  <- sub(".*/", "", POU_LAYER_URL)
 
 wria_tbl       <- RECORDS |> distinct(wria_num, wria_label) |> filter(!is.na(wria_num)) |>
   arrange(wria_num)
@@ -701,10 +707,9 @@ ui <- function(request) {
           " (Phase = New Application or Change Application; Status = Active) and geocoded",
           "against the BLM CadNSDI PLSS layer. Mapped places of use come from Ecology's ",
           tags$a("Water Resources Map Service",
-                 href = paste0("https://gis.ecology.wa.gov/serverext/rest/services/WR/",
-                               "Ecology_Water_Resources_Map_Service/MapServer/197"),
+                 href = POU_LAYER_URL,
                  target = "_blank", .noWS = "after"),
-          " (layer 197), joined to WRTS by WR Doc ID. ",
+          paste0(" (layer ", POU_LAYER_ID, ", the parent place-of-use layer), joined to WRTS by WR Doc ID. "),
           strong(paste0("Data is current as of ", DATA_DATE_TXT, ".")),
           " Data is refreshed weekly."),
         
