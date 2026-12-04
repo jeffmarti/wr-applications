@@ -137,6 +137,33 @@ POU_LAYER_URL <- info_or(DATA_INFO$pou_layer_url,
                                 "Ecology_Water_Resources_Map_Service/MapServer/197"))
 POU_LAYER_ID  <- sub(".*/", "", POU_LAYER_URL)
 
+# Location checks (added 12/2/2026): located applications whose point falls
+# outside the WRIA or county recorded in WRTS. NULL with older data.
+CHECKS       <- app_data$checks
+CHECK_TOL_MI <- info_or(DATA_INFO$check_tol_mi, 1)
+
+checks_export <- function(df) {
+  df |>
+    transmute(
+      Issue                    = issue,
+      `Likely cause`           = likely_cause,
+      `Record Document Number` = doc_number,
+      `WR Doc ID`              = wr_doc_id,
+      `Ecology Record URL`     = paste0(WRTS_RECORD_URL, wr_doc_id),
+      `Person or Organization` = holder,
+      `Application Type`       = app_type,
+      `WRIA in WRTS`           = wria_label,
+      `WRIA at point`          = wria_at_point_label,
+      `Miles outside WRIA`     = mi_outside_wria,
+      `County in WRTS`         = county,
+      `County at point`        = county_at_point,
+      `Miles outside county`   = mi_outside_county,
+      TRS = trs, Q = q, QQ = qq,
+      `Location basis`         = loc_reason,
+      lon = round(lon, 6), lat = round(lat, 6)
+    )
+}
+
 wria_tbl       <- RECORDS |> distinct(wria_num, wria_label) |> filter(!is.na(wria_num)) |>
   arrange(wria_num)
 WRIA_CHOICES   <- setNames(as.character(wria_tbl$wria_num), wria_tbl$wria_label)
@@ -606,6 +633,47 @@ ui <- function(request) {
       downloadButton("dl_unmapped", "Download not-mapped records (CSV)", class = "btn-sm"),
       br(), br(),
       DTOutput("unmapped_table")
+    ),
+
+    # ---- Tab 3b: Location checks --------------------------------------------
+    tabPanel(
+      "Location Checks",
+      br(),
+      p("Each mapped point is compared with the WRIA and county recorded for it in",
+        "WRTS. A record is listed here when its point falls more than ",
+        strong(paste(CHECK_TOL_MI, if (CHECK_TOL_MI == 1) "mile" else "miles")),
+        " outside the recorded WRIA or county, or when WRTS has no WRIA or county",
+        "recorded. Points within that distance of a boundary are not listed, since a",
+        "section or quarter centroid can sit slightly across a line it doesn't belong",
+        "on."),
+      p("Comparing the two checks suggests the likely cause:"),
+      tags$ul(
+        tags$li(strong("Outside the recorded county, but inside the recorded WRIA:"),
+                " the County entry in WRTS is likely wrong."),
+        tags$li(strong("Outside the recorded WRIA, but inside the recorded county:"),
+                " either the WRIA entry or the location (TRS or mapped place of use)",
+                "is wrong."),
+        tags$li(strong("Outside both:"),
+                " the location is likely wrong, for example a township, range or",
+                "E/W typo in the TRS.")
+      ),
+      p("Boundaries: WRIA polygons from Ecology; county polygons from the U.S. Census",
+        "Bureau (TIGERweb). The list is rebuilt with each weekly refresh."),
+      if (is.null(CHECKS)) {
+        p(em("Location checks are not available for this data. They will appear after",
+             "the next data refresh."))
+      } else {
+        tagList(
+          p(strong(format(nrow(CHECKS), big.mark = ",")), " records listed: ",
+            sum(grepl("Outside recorded WRIA", CHECKS$issue)), " outside the recorded WRIA, ",
+            sum(grepl("Outside recorded county", CHECKS$issue)), " outside the recorded county, ",
+            sum(grepl("not recorded|not recognized", CHECKS$issue)),
+            " with WRIA or county not recorded."),
+          downloadButton("dl_checks", "Download location checks (CSV)", class = "btn-sm"),
+          br(), br(),
+          DTOutput("checks_table")
+        )
+      }
     ),
     
     # ---- Tab 4: About -------------------------------------------------------
@@ -1104,6 +1172,17 @@ server <- function(input, output, session) {
               options = list(pageLength = 25, scrollX = TRUE))
   })
   
+  output$checks_table <- renderDT({
+    req(!is.null(CHECKS))
+    df <- checks_export(CHECKS) |>
+      mutate(`Record Document Number` = paste0(
+        "<a href='", `Ecology Record URL`, "' target='_blank'>",
+        htmlEscape(`Record Document Number`), "</a>")) |>
+      select(-`Ecology Record URL`)
+    datatable(df, escape = FALSE, rownames = FALSE, filter = "top",
+              options = list(pageLength = 25, scrollX = TRUE))
+  })
+
   # --------------------------------------------------------------------------
   # Downloads
   # --------------------------------------------------------------------------
@@ -1144,6 +1223,15 @@ server <- function(input, output, session) {
   output$dl_unmapped <- downloadHandler(
     filename = function() paste0("WR_Applications_not_mapped_", stamp(), ".csv"),
     content = function(file) write_csv(unmapped_export(UNMAPPED), file, na = "")
+  )
+
+  # write_excel_csv: so Excel shows the "—" in WRIA labels correctly
+  output$dl_checks <- downloadHandler(
+    filename = function() paste0("WR_Applications_location_checks_", stamp(), ".csv"),
+    content = function(file) {
+      validate(need(!is.null(CHECKS), "No location checks in this data."))
+      write_excel_csv(checks_export(CHECKS), file, na = "")
+    }
   )
 }
 

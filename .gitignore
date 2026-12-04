@@ -6,3 +6,6 @@
 pipeline/raw/
 pipeline/work/
 rsconnect/
+
+# Statewide location check (one-off): full WRTS export + layer 197 download
+statewide/

@@ -8,8 +8,13 @@
 # Input : newest pipeline/work/applications_located_*.csv
 #         newest pipeline/work/applications_locate_failed_*.csv
 #         pipeline/work/pou_status_*.csv  (same date stamp; place-of-use status)
-# Output: data/applications.rds   list(records, unmapped, info)
+# Output: data/applications.rds   list(records, unmapped, info, checks)
 #         data/boundaries.rds     list(wria, county)
+#         pipeline/work/location_checks_YYYYMMDD.csv
+#           Located applications whose point falls more than CHECK_TOL_MI outside
+#           the WRIA or county recorded in WRTS (or with no WRIA/county recorded).
+#           Shown on the app's "Location Checks" tab; also in the weekly GitHub
+#           Actions artifact, ready to send to Ecology.
 #
 # Run from the project root:  source("pipeline/prepare_app_data.R")
 # REQUIRED PACKAGES: dplyr, readr, stringr, sf
@@ -38,6 +43,13 @@ SLIDER_DATE_COL <- "Priority Date Claim First Use"
 
 # Boundary layers rarely change. FALSE = reuse data/boundaries.rds if present.
 REFRESH_BOUNDARIES <- FALSE
+
+# Location checks: a point is flagged when it lies more than this distance
+# outside the WRIA or county recorded in WRTS. Section and quarter centroids
+# near a boundary can miss by a few tenths of a mile, which is not an error.
+# (12/2/2026: 1 mi flagged 20 WRIA and 7 county mismatches of 4,031 points;
+# below 1 mi the misses were mostly 0.1-0.3 mi boundary slivers.)
+CHECK_TOL_MI <- 1
 
 WRIA_GEOJSON_URL <- paste0(
   "https://services.arcgis.com/6lCKYNJLvwTXqrmp/arcgis/rest/services/",
@@ -295,8 +307,7 @@ info <- list(
 )
 
 dir.create(OUT_DIR, showWarnings = FALSE)
-saveRDS(list(records = records, unmapped = unmapped, info = info),
-        file.path(OUT_DIR, "applications.rds"))
+# (applications.rds is saved after the location checks, in STEP 4b)
 
 # ==============================================================================
 # STEP 4 — Boundary layers (WRIA + county), downloaded once
@@ -337,6 +348,124 @@ if (REFRESH_BOUNDARIES || !file.exists(bnd_file) || bnd_incomplete) {
 bnd <- readRDS(bnd_file)
 
 # ==============================================================================
+# STEP 4b — Location checks: does each point fall in its recorded WRIA/county?
+# ------------------------------------------------------------------------------
+# Checks the point the app SHOWS (unspread), for every located application.
+# Comparing the two checks suggests the likely cause:
+#   outside both WRIA and county -> the location (TRS or POU) is likely wrong
+#   outside county only          -> the County entry in WRTS is likely wrong
+#   outside WRIA only            -> the WRIA entry, or the location, is wrong
+# ==============================================================================
+
+norm_county <- function(x) {
+  str_to_lower(str_squish(str_remove(x, regex("\\s+county$", ignore_case = TRUE))))
+}
+
+run_location_checks <- function(pts_df, bnd) {
+  if (is.null(bnd$wria) || is.null(bnd$county)) {
+    message("  Location checks skipped - boundary layers missing")
+    return(NULL)
+  }
+  pts <- pts_df |>
+    filter(!is.na(lon), !is.na(lat)) |>
+    st_as_sf(coords = c("lon", "lat"), crs = 4326, remove = FALSE) |>
+    st_transform(5070)
+
+  wria <- bnd$wria |> st_transform(5070) |> st_make_valid() |>
+    mutate(poly_wria = suppressWarnings(as.integer(WRIA))) |>
+    filter(!is.na(poly_wria)) |>
+    group_by(poly_wria) |> summarise(.groups = "drop")
+  cnty <- bnd$county |> st_transform(5070) |> st_make_valid() |>
+    mutate(poly_county = str_remove(NAME, regex("\\s+County$", ignore_case = TRUE))) |>
+    group_by(poly_county) |> summarise(.groups = "drop")
+
+  # Where each point actually falls
+  first_hit <- function(hits, values) {
+    vapply(hits, function(i) if (length(i)) as.character(values[i[1]]) else NA_character_,
+           character(1))
+  }
+  pts$wria_at_point   <- suppressWarnings(as.integer(first_hit(st_intersects(pts, wria),
+                                                               wria$poly_wria)))
+  pts$county_at_point <- first_hit(st_intersects(pts, cnty), cnty$poly_county)
+
+  # Distance from each point to its RECORDED WRIA / county (0 = inside)
+  dist_to <- function(idx, polys) {
+    out <- rep(NA_real_, nrow(pts))
+    ok  <- !is.na(idx)
+    if (any(ok)) out[ok] <- as.numeric(st_distance(pts[ok, ], polys[idx[ok], ],
+                                                   by_element = TRUE)) / 1609.344
+    round(out, 2)
+  }
+  i_w <- match(pts$wria_num, wria$poly_wria)
+  i_c <- match(norm_county(pts$county), str_to_lower(cnty$poly_county))
+  pts$mi_outside_wria   <- dist_to(i_w, wria)
+  pts$mi_outside_county <- dist_to(i_c, cnty)
+
+  st_drop_geometry(pts) |>
+    mutate(
+      wria_issue = case_when(
+        is.na(wria_num)                    ~ "WRIA not recorded in WRTS",
+        is.na(i_w)                         ~ "Recorded WRIA not recognized",
+        mi_outside_wria > CHECK_TOL_MI     ~ "Outside recorded WRIA",
+        TRUE                               ~ NA_character_),
+      county_issue = case_when(
+        is.na(county) | str_trim(county) == "" ~ "County not recorded in WRTS",
+        is.na(i_c)                         ~ "Recorded county not recognized",
+        mi_outside_county > CHECK_TOL_MI   ~ "Outside recorded county",
+        TRUE                               ~ NA_character_),
+      likely_cause = case_when(
+        !is.na(wria_issue) & !is.na(county_issue) &
+          str_detect(wria_issue, "^Outside") & str_detect(county_issue, "^Outside") ~
+          paste0("Location likely wrong (check ",
+                 if_else(loc_source == "Ecology POU", "Ecology's mapped POU", "the TRS"), ")"),
+        str_detect(coalesce(county_issue, ""), "^Outside") & is.na(wria_issue) ~
+          "County entry in WRTS likely wrong (point is in the recorded WRIA)",
+        str_detect(coalesce(wria_issue, ""), "^Outside") & is.na(county_issue) ~
+          paste0("WRIA entry in WRTS, or the ",
+                 if_else(loc_source == "Ecology POU", "mapped POU", "TRS"), ", is wrong"),
+        str_detect(coalesce(wria_issue, ""), "^Outside") |
+          str_detect(coalesce(county_issue, ""), "^Outside") ~
+          "Check the WRIA/county entries in WRTS and the location",
+        TRUE ~ "WRIA/county missing or unrecognized in WRTS")
+    ) |>
+    filter(!is.na(wria_issue) | !is.na(county_issue)) |>
+    left_join(wria_names |> rename(wria_at_point = wria_num, wria_at_point_name = wria_name),
+              by = "wria_at_point") |>
+    mutate(
+      issue = str_c(coalesce(wria_issue, ""),
+                    if_else(!is.na(wria_issue) & !is.na(county_issue), "; ", ""),
+                    coalesce(county_issue, "")),
+      wria_at_point_label = if_else(is.na(wria_at_point), NA_character_,
+                                    paste0(wria_at_point, " — ",
+                                           coalesce(wria_at_point_name,
+                                                    paste0("WRIA ", wria_at_point)))),
+      sort_mi = pmax(coalesce(mi_outside_wria, 0), coalesce(mi_outside_county, 0))
+    ) |>
+    arrange(desc(sort_mi), doc_number) |>
+    select(issue, likely_cause, doc_number, wr_doc_id, holder, app_type, phase, stage,
+           wria_label, wria_at_point_label, mi_outside_wria,
+           county, county_at_point, mi_outside_county,
+           trs, q, qq, loc_source, loc_reason, lon, lat)
+}
+
+checks <- run_location_checks(geo, bnd)
+
+if (!is.null(checks)) {
+  info$check_tol_mi    <- CHECK_TOL_MI
+  info$n_check_total   <- nrow(checks)
+  info$n_check_wria    <- sum(str_detect(checks$issue, "Outside recorded WRIA"))
+  info$n_check_county  <- sum(str_detect(checks$issue, "Outside recorded county"))
+  info$n_check_missing <- sum(str_detect(checks$issue, "not recorded|not recognized"))
+  checks_file <- file.path(WORK_DIR, paste0("location_checks_",
+                                            format(DATA_DATE, "%Y%m%d"), ".csv"))
+  # write_excel_csv adds a byte-order mark so Excel shows the "—" in WRIA labels
+  write_excel_csv(checks, checks_file, na = "")
+}
+
+saveRDS(list(records = records, unmapped = unmapped, info = info, checks = checks),
+        file.path(OUT_DIR, "applications.rds"))
+
+# ==============================================================================
 # STEP 5 — Validation summary (check these each refresh)
 # ==============================================================================
 
@@ -371,6 +500,15 @@ if (nrow(records) > 0) {
   if (n_old_chg > 0) cat("  (info)", n_old_chg, "change applications dated before 1990\n")
 }
 cat("Points outside WA bounds    :", outside, if (outside > 0) "  <-- CHECK" else "", "\n")
+if (!is.null(checks)) {
+  cat("Location checks (>", CHECK_TOL_MI, "mi)  :", nrow(checks), "records\n")
+  cat("  outside recorded WRIA     :", info$n_check_wria, "\n")
+  cat("  outside recorded county   :", info$n_check_county, "\n")
+  cat("  WRIA/county not recorded  :", info$n_check_missing, "\n")
+  cat("  list written to           :", basename(checks_file), "\n")
+} else {
+  cat("Location checks             : SKIPPED (boundary layers missing)  <-- CHECK\n")
+}
 cat("WRIA polygons               :", if (is.null(bnd$wria)) "MISSING" else nrow(bnd$wria),
     " (expect 62)\n")
 cat("County polygons             :", if (is.null(bnd$county)) "MISSING" else nrow(bnd$county),
